@@ -29,72 +29,39 @@ const allowedOrigins = [
   .filter(Boolean)
   .map((url) => url.replace(/\/+$/, '').trim());
 
-app.use(requestId);
-
 app.use(
   cors({
     origin: (origin, callback) => {
-      // Cho phép request không có Origin (Postman, curl, server-to-server)
-      if (!origin) {
-        return callback(null, true);
-      }
+      // Cho phép requests không có origin (ví dụ: server-to-server, mobile app, postman, curl)
+      if (!origin) return callback(null, true);
 
-      let cleanOrigin: string;
-
-      try {
-        cleanOrigin = new URL(origin).origin;
-      } catch {
-        return callback(new Error(`Invalid origin: ${origin}`));
-      }
-
+      const cleanOrigin = origin.replace(/\/+$/, '').trim();
       const isAllowed =
         allowedOrigins.includes(cleanOrigin) ||
-
-        // Chỉ cho phép localhost trong môi trường development
-        (process.env.NODE_ENV !== "production" &&
-          /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(cleanOrigin)) ||
-
-        // Chỉ cho phép preview domain thuộc project Vercel của bạn
-        /^https:\/\/shop-[a-z0-9-]+-your-team\.vercel\.app$/i.test(
-          cleanOrigin
-        );
+        /\.vercel\.app$/.test(cleanOrigin); // Hỗ trợ mọi preview domain từ Vercel
 
       if (isAllowed) {
         return callback(null, true);
       }
-
-      return callback(
-        new Error(`CORS blocked for origin: ${origin}`)
-      );
+      return callback(new Error(`CORS blocked for origin: ${origin}`));
     },
-
-    // Cho phép gửi và nhận Cookie (Refresh Token)
     credentials: true,
-
-    // Các HTTP methods được phép
-    methods: [
-      "GET",
-      "POST",
-      "PUT",
-      "PATCH",
-      "DELETE",
-      "OPTIONS",
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'x-guest-id',
+      'X-Requested-With',
+      'Accept',
+      'Origin',
     ],
-
-    // Cho phép frontend đọc custom response header
-    exposedHeaders: ["x-guest-id"],
-
-    // Tự động phản hồi các header được yêu cầu trong preflight
-    // Không khóa cứng allowedHeaders
-    optionsSuccessStatus: 204,
+    exposedHeaders: ['x-guest-id'],
+    optionsSuccessStatus: 200,
   })
 );
 
-// Security Headers
-app.use(
-  helmet()
-);
-
+app.use(helmet());
+app.use(requestId);
 
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000,
