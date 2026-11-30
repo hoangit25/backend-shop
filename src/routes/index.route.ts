@@ -8,6 +8,7 @@ import { orderRouter } from '../modules/order/order.route';
 import { paymentRouter } from '../modules/payment/payment.route';
 import { bannerRouter } from '../modules/banner/banner.route';
 import { statisticsRouter } from '../modules/statistics/statistics.route';
+import { supportRouter, adminSupportRouter } from '../modules/support/support.route';
 import { adminUserRouter } from '../modules/user/admin-user.route';
 import { adminRoleRouter } from '../modules/role/role.route';
 import { verifyToken } from '../middlewares/authentication.middelware';
@@ -28,6 +29,7 @@ export const indexRouter = (app: Express) => {
   app.use(`${version}/orders`, orderRouter);
   app.use(`${version}/payments`, paymentRouter);
   app.use(`${version}/statistics`, statisticsRouter);
+  app.use(`${version}/support`, supportRouter);
   // Alias hỗ trợ các URL webhook/return từ VNPay hoặc bên ngoài không có prefix /v1
   app.use('/api/payments', paymentRouter);
 
@@ -43,6 +45,12 @@ export const indexRouter = (app: Express) => {
     verifyToken,
     requireRoles('super-admin', 'admin'),
     adminRoleRouter
+  );
+  app.use(
+    `${version}/admin/support`,
+    verifyToken,
+    requireRoles('super-admin', 'admin'),
+    adminSupportRouter
   );
 
   // 404 handler for undefined routes

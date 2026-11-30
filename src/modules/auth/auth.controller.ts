@@ -17,6 +17,8 @@ const COOKIE_OPTIONS = {
   partitioned: true
 };
 
+const { maxAge: _maxAge, ...CLEAR_COOKIE_OPTIONS } = COOKIE_OPTIONS;
+
 function getClientContext(req: Request): ClientContext {
   const ipAddress = (req.headers['x-forwarded-for'] as string) || req.ip || 'Unknown';
   const userAgent = (req.headers['user-agent'] as string) || 'Unknown';
@@ -146,11 +148,7 @@ export class AuthController {
       context
     );
 
-    res.clearCookie('refreshToken', {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'strict',
-    });
+    res.clearCookie('refreshToken', CLEAR_COOKIE_OPTIONS);
 
     return ApiResponse.success(res, result, 'Logged out successfully');
   });
@@ -167,11 +165,7 @@ export class AuthController {
 
     const result = await this.service.logoutAllDevices(String(userId), currentToken, context);
 
-    res.clearCookie('refreshToken', {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'strict',
-    });
+    res.clearCookie('refreshToken', CLEAR_COOKIE_OPTIONS);
 
     return ApiResponse.success(res, result, 'Logged out from all devices successfully');
   });

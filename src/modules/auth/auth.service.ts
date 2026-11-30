@@ -575,7 +575,7 @@ export class AuthService {
     session = await SessionModel.findById(sessionId);
   }
   if (!session && refreshToken) {
-    session = await SessionModel.findOne({ refreshToken });
+    session = await SessionModel.findOne({ refreshToken: hashRefreshToken(refreshToken) });
   }
 
   // 3. Đặt session.isRevoked = true
