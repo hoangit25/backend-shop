@@ -63,6 +63,7 @@ export class CartService {
 
   /**
    * Lấy hoặc khởi tạo giỏ hàng ACTIVE
+   * Cập nhật lastActivityAt mỗi lần truy cập để gia hạn TTL cho guest cart
    */
   async getOrCreateCart(identity: CartIdentity): Promise<ICart> {
     const filter = this.buildCartFilter(identity);
@@ -74,9 +75,13 @@ export class CartService {
         guestId: identity.userId ? null : identity.guestId?.trim() || null,
         items: [],
         status: 'ACTIVE',
+        lastActivityAt: new Date(),
       });
       recalculateCartPricing(cart);
       await cart.save();
+    } else {
+      // Gia hạn TTL: cập nhật lastActivityAt mỗi khi user/guest tương tác với giỏ hàng
+      cart.lastActivityAt = new Date();
     }
 
     return cart as ICart;
@@ -84,9 +89,34 @@ export class CartService {
 
   /**
    * Lấy giỏ hàng chi tiết (có populate thông tin Product & Variant mới nhất)
+   * Không tự động lưu document rỗng vào DB nếu người dùng chưa thêm sản phẩm nào.
    */
   async getCart(identity: CartIdentity): Promise<ICart> {
-    const cart = await this.getOrCreateCart(identity);
+    const filter = this.buildCartFilter(identity);
+    const cart = await CartModel.findOne(filter).exec();
+
+    if (!cart) {
+      return new CartModel({
+        userId: identity.userId ? new Types.ObjectId(identity.userId.toString()) : null,
+        guestId: identity.userId ? null : identity.guestId?.trim() || null,
+        items: [],
+        subtotal: 0,
+        discountTotal: 0,
+        shippingFee: 0,
+        totalPrice: 0,
+        totalItems: 0,
+        totalQuantity: 0,
+        status: 'ACTIVE',
+      }) as ICart;
+    }
+
+    // Gia hạn TTL cho guest cart khi có tương tác
+    if (!cart.userId) {
+      await CartModel.updateOne(
+        { _id: cart._id },
+        { $set: { lastActivityAt: new Date() } }
+      );
+    }
 
     // Populate thông tin chi tiết sản phẩm và biến thể
     await cart.populate([

@@ -4,7 +4,35 @@ import { asyncHandler } from '../../common/asycn.handel';
 import { AppError } from '../../common/appError';
 import { optionalAuth } from '../cart/cart.route';
 import { paymentService } from './payment.service';
-import { PaymentProviderType } from './payment.model';
+import PaymentModel, { PaymentProviderType } from './payment.model';
+
+function resolveClientReturnUrl(rawReturnUrl?: string): string {
+  const defaultClientUrl = (
+    process.env.CLIENT_URL?.trim() ||
+    'https://frontend-shop-gamma.vercel.app'
+  ).replace(/\/+$/, '');
+  const fallback = `${defaultClientUrl}/checkout/payment-return`;
+
+  if (!rawReturnUrl) return fallback;
+
+  try {
+    const parsed = new URL(rawReturnUrl);
+    const isHttp = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    const isLocalhost =
+      parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+    const isVercel = parsed.hostname.endsWith('.vercel.app');
+    const isConfiguredClient =
+      defaultClientUrl && parsed.origin === new URL(defaultClientUrl).origin;
+
+    if (isHttp && (isLocalhost || isVercel || isConfiguredClient)) {
+      return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+    }
+  } catch {
+    // Ignore malformed returnUrl and fall back to default CLIENT_URL
+  }
+
+  return fallback;
+}
 
 const router = Router();
 
@@ -56,15 +84,12 @@ router.get(
   '/vnpay/return',
   asyncHandler(async (req: Request, res: Response) => {
     const query = req.query as Record<string, any>;
-    const clientUrl = (
-      process.env.CLIENT_URL?.trim() ||
-      'https://frontend-shop-gamma.vercel.app'
-    ).replace(/\/+$/, '');
 
     try {
       const result = await paymentService.handleReturn('VNPAY', query);
+      const baseReturnUrl = resolveClientReturnUrl(result.clientReturnUrl);
 
-      const redirectUrl = `${clientUrl}/checkout/payment-return?orderCode=${result.orderCode}&isSuccess=${result.isSuccess}&message=${encodeURIComponent(
+      const redirectUrl = `${baseReturnUrl}?orderCode=${result.orderCode}&isSuccess=${result.isSuccess}&message=${encodeURIComponent(
         result.message
       )}&transactionId=${encodeURIComponent(
         result.transactionId || ''
@@ -74,7 +99,15 @@ router.get(
     } catch (error: any) {
       const orderCode = (query.vnp_TxnRef as string) || '';
       const errorMessage = error?.message || 'Xác thực thanh toán thất bại';
-      const redirectUrl = `${clientUrl}/checkout/payment-return?orderCode=${orderCode}&isSuccess=false&message=${encodeURIComponent(
+      let savedReturnUrl: string | undefined;
+      if (orderCode) {
+        const payment = await PaymentModel.findOne({
+          orderCode: orderCode.toUpperCase(),
+        }).sort({ createdAt: -1 });
+        savedReturnUrl = payment?.rawRequest?.clientReturnUrl;
+      }
+      const baseReturnUrl = resolveClientReturnUrl(savedReturnUrl);
+      const redirectUrl = `${baseReturnUrl}?orderCode=${orderCode}&isSuccess=false&message=${encodeURIComponent(
         errorMessage
       )}&provider=VNPAY`;
 

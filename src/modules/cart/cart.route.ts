@@ -37,7 +37,9 @@ export const optionalAuth = async (req: Request, _res: Response, next: NextFunct
     } catch {
       // Bỏ qua lỗi token đối với request khách vãng lai
     }
-  } else if (req.cookies?.refreshToken) {
+  }
+
+  if (!(req as any).user && req.cookies?.refreshToken) {
     // Dự phòng: Nếu chưa gửi Bearer token nhưng có refreshToken cookie (ví dụ vừa redirect từ cổng thanh toán)
     try {
       const decoded = jwtConfig.verifyRefreshToken(req.cookies.refreshToken);

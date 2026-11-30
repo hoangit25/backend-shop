@@ -3,6 +3,7 @@ import { ApiResponse } from '../../common/api.responsitory';
 import { asyncHandler } from '../../common/asycn.handel';
 import UserModel from '../user/user.model';
 import { AuthService, authService, ClientContext } from './auth.service';
+import { cartService } from '../cart/cart.service';
 
 // Cross-site (frontend Vercel ↔ backend Vercel khác domain):
 // - sameSite: 'none' + secure: true  → bắt buộc để trình duyệt gửi cookie cross-site
@@ -15,6 +16,7 @@ const COOKIE_OPTIONS = {
   sameSite: (isProduction ? 'none' : 'lax') as 'none' | 'lax',  // cross-site cần 'none'; localhost cần 'lax'
   maxAge: 7 * 24 * 60 * 60 * 1000,
   path: '/',
+  ...(isProduction ? { partitioned: true } : {}),
 };
 
 const { maxAge: _maxAge, ...CLEAR_COOKIE_OPTIONS } = COOKIE_OPTIONS;
@@ -36,17 +38,34 @@ export class AuthController {
   });
 
   loginUser = asyncHandler(async (req: Request, res: Response) => {
-    const { email, password } = req.body;
+    const { email, password, guestId } = req.body;
     const context = getClientContext(req);
     const result = await this.service.login(email, password, context);
 
     res.cookie('refreshToken', result.refreshToken, COOKIE_OPTIONS);
+
+    // Tự động merge giỏ hàng vãng lai vào tài khoản khi đăng nhập
+    // guestId có thể do frontend gửi từ body, header x-guest-id hoặc cookie guestId
+    const guestIdToMerge =
+      guestId?.trim() ||
+      (req.headers['x-guest-id'] as string)?.trim() ||
+      (req.cookies?.guestId as string)?.trim();
+
+    if (guestIdToMerge) {
+      try {
+        await cartService.mergeCart(result.user._id, guestIdToMerge);
+      } catch {
+        // Không để lỗi merge cart ảnh hưởng đến login
+        console.warn(`[LOGIN] Failed to auto-merge guest cart (guestId: ${guestIdToMerge})`);
+      }
+    }
 
     return ApiResponse.success(
       res,
       {
         user: result.user,
         accessToken: result.accessToken,
+        refreshToken: result.refreshToken,
       },
       'Login successful'
     );
@@ -121,6 +140,7 @@ export class AuthController {
       res,
       {
         accessToken: result.accessToken,
+        refreshToken: result.refreshToken,
       },
       'Tokens refreshed successfully'
     );

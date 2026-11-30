@@ -18,6 +18,7 @@ export const registerBodySchema = z.object({
 export const loginBodySchema = z.object({
   email: z.string().min(1, 'Email cannot be empty').email('Invalid email format'),
   password: z.string().min(1, 'Password cannot be empty'),
+  guestId: z.string().optional(), // Frontend gửi guestId để backend tự merge giỏ hàng vãng lai khi đăng nhập
 });
 
 export const registerSchema = z.object({
