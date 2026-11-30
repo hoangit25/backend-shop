@@ -8,10 +8,6 @@ const envSchema = z.object({
     .string()
     .default('http://localhost:3000')
     .transform((val) => val.trim().replace(/\/+$/, '')),
-  ADMIN_URL: z
-    .string()
-    .optional()
-    .transform((val) => val?.trim().replace(/\/+$/, '')),
   MONGO_URL: z.string().min(1, 'MONGO_URL is required'),
   CLOUDINARY_CLOUD_NAME: z.string().optional().default(() => process.env.CLOUD_NAME || ''),
   CLOUDINARY_API_KEY: z.string().optional().default(() => process.env.API_KEY || ''),

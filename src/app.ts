@@ -18,7 +18,6 @@ app.set('trust proxy', 1);
 // 1. CORS PHẢI LÀ MIDDLEWARE ĐẦU TIÊN để xử lý Preflight (OPTIONS) và gán header cho mọi response (kể cả lỗi/rate-limit)
 const allowedOrigins = [
   env.CLIENT_URL,
-  env.ADMIN_URL,
   'https://frontend-shop-gamma.vercel.app',
   'http://localhost:3000',
   'http://localhost:5173',

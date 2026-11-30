@@ -135,8 +135,6 @@ Tạo file `.env` tại thư mục gốc với các thông số cấu hình sau:
 PORT=5000
 NODE_ENV=development
 CLIENT_URL=http://localhost:3000
-# Origin của trang ADMIN; khi deploy, đặt đúng domain frontend ADMIN
-ADMIN_URL=http://localhost:5173
 
 # Cơ sở dữ liệu MongoDB
 MONGO_URL=mongodb://localhost:27017/shop-ecommerce
