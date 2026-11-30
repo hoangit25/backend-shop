@@ -1,12 +1,17 @@
+import http from 'http';
 import app from './app';
 import { connectDb } from './config/connect-database.config';
 import { env } from './config/env.config';
 import mongoose from 'mongoose';
+import { initSupportSocket } from './modules/support/support.socket';
 
 async function bootstrap() {
   await connectDb();
 
-  const server = app.listen(env.PORT, () => {
+  const httpServer = http.createServer(app);
+  initSupportSocket(httpServer);
+
+  const server = httpServer.listen(env.PORT, () => {
     console.log(`🚀 Server running on port ${env.PORT} in ${env.NODE_ENV} mode`);
   });
 
