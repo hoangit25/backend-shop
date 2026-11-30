@@ -199,5 +199,15 @@ cartSchema.index({ userId: 1, status: 1 });
 cartSchema.index({ guestId: 1, status: 1 });
 cartSchema.index({ updatedAt: -1 });
 
+// TTL index: Tự động xoá giỏ hàng vãng lai (không có userId) sau 30 ngày không hoạt động
+// Chỉ ảnh hưởng tới document có lastActivityAt và không có userId (guest cart)
+cartSchema.index(
+  { lastActivityAt: 1 },
+  {
+    expireAfterSeconds: 30 * 24 * 60 * 60, // 30 ngày
+    partialFilterExpression: { userId: null },
+  }
+);
+
 export const CartModel = mongoose.model<ICart>('Cart', cartSchema, 'Carts');
 export default CartModel;

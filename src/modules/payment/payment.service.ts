@@ -122,6 +122,7 @@ export class PaymentService {
       orderCode: order.orderCode,
       amount: order.pricing.totalAmount,
       provider: providerName,
+      clientReturnUrl: returnUrl,
       extra: result.extra,
     };
 
@@ -247,6 +248,7 @@ export class PaymentService {
       transactionId: verifyResult.transactionId,
       bankTranNo: verifyResult.bankTranNo,
       bankCode: verifyResult.bankCode,
+      clientReturnUrl: payment?.rawRequest?.clientReturnUrl as string | undefined,
     };
   }
 

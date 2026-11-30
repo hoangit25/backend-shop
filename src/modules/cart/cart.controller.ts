@@ -4,11 +4,23 @@ import { asyncHandler } from '../../common/asycn.handel';
 import { AppError } from '../../common/appError';
 import { CartIdentity, CartService, cartService } from './cart.service';
 
+const isProduction = process.env.NODE_ENV === 'production';
+
+const GUEST_COOKIE_OPTIONS = {
+  httpOnly: true,
+  secure: isProduction,
+  sameSite: (isProduction ? 'none' : 'lax') as 'none' | 'lax',
+  maxAge: 30 * 24 * 60 * 60 * 1000, // 30 ngày (khớp với TTL của guest cart)
+  path: '/',
+};
+
 export class CartController {
   constructor(private service: CartService = cartService) {}
 
   /**
    * Trích xuất thông tin định danh giỏ hàng từ User đăng nhập hoặc Guest ID
+   * Ưu tiên: x-guest-id header -> guestId cookie -> query -> body.
+   * Nếu chưa có, tự sinh 1 lần và lưu vào cả header x-guest-id lẫn cookie guestId.
    */
   private extractCartIdentity(req: Request, res?: Response): CartIdentity {
     const user = (req as any).user;
@@ -17,15 +29,20 @@ export class CartController {
     }
 
     let guestId =
-      (req.headers['x-guest-id'] as string) ||
-      (req.query.guestId as string) ||
-      req.body?.guestId;
+      (req.headers['x-guest-id'] as string)?.trim() ||
+      (req.cookies?.guestId as string)?.trim() ||
+      (req.query.guestId as string)?.trim() ||
+      req.body?.guestId?.trim();
 
     if (!guestId) {
-      // Tự động cấp guestId nếu client chưa có
       guestId = `guest_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
-      if (res) {
-        res.setHeader('x-guest-id', guestId);
+    }
+
+    // Luôn trả guestId qua header và cookie để giữ ổn định danh tính vãng lai
+    if (res) {
+      res.setHeader('x-guest-id', guestId);
+      if (req.cookies?.guestId !== guestId) {
+        res.cookie('guestId', guestId, GUEST_COOKIE_OPTIONS);
       }
     }
 
