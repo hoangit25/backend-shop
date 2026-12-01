@@ -26,6 +26,9 @@ describe('SupportService Security & Business Logic', () => {
       markMessagesRead: vi.fn().mockResolvedValue(undefined),
       findMessageByClientId: vi.fn().mockResolvedValue(null),
       createMessage: vi.fn(),
+      listAdminConversations: vi.fn().mockResolvedValue({ conversations: [], meta: {} }),
+      findLatestLiveChatByUser: vi.fn().mockResolvedValue(null),
+      createConversation: vi.fn(),
     };
     service = new SupportService(mockRepo);
   });
@@ -110,5 +113,46 @@ describe('SupportService Security & Business Logic', () => {
 
     expect(res).toEqual(existingMsg);
     expect(mockRepo.createMessage).not.toHaveBeenCalled();
+  });
+
+  it('defaults getAdminConversations type filter to LIVE_CHAT', async () => {
+    await service.getAdminConversations({ page: 1, limit: 20 });
+
+    expect(mockRepo.listAdminConversations).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'LIVE_CHAT',
+        page: 1,
+        limit: 20,
+      })
+    );
+  });
+
+  it('returns existing LIVE_CHAT conversation for user without creating a new one', async () => {
+    const existingConv = { _id: convId, type: 'LIVE_CHAT', user: userId };
+    mockRepo.findLatestLiveChatByUser.mockResolvedValue(existingConv);
+    mockRepo.findConversationById.mockResolvedValue(existingConv);
+
+    const res = await service.getOrCreateMyLiveChat(userId);
+
+    expect(mockRepo.findLatestLiveChatByUser).toHaveBeenCalledWith(userId);
+    expect(mockRepo.createConversation).not.toHaveBeenCalled();
+    expect(res).toEqual(existingConv);
+  });
+
+  it('creates a new LIVE_CHAT conversation when user does not have one yet', async () => {
+    const createdConv = { _id: convId, type: 'LIVE_CHAT', user: userId };
+    mockRepo.findLatestLiveChatByUser.mockResolvedValue(null);
+    mockRepo.createConversation.mockResolvedValue(createdConv);
+    mockRepo.findConversationById.mockResolvedValue(createdConv);
+
+    const res = await service.getOrCreateMyLiveChat(userId);
+
+    expect(mockRepo.findLatestLiveChatByUser).toHaveBeenCalledWith(userId);
+    expect(mockRepo.createConversation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'LIVE_CHAT',
+      })
+    );
+    expect(res).toEqual(createdConv);
   });
 });
