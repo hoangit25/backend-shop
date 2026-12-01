@@ -295,7 +295,7 @@ export class SupportService {
 
   // ── Live Chat: User get or create conversation ──
   async getOrCreateMyLiveChat(userId: string, initialMessage?: string) {
-    let conv = await this.repo.findOpenLiveChatByUser(userId);
+    let conv = await this.repo.findLatestLiveChatByUser(userId);
     let isNew = false;
 
     if (!conv) {
@@ -372,6 +372,28 @@ export class SupportService {
     }
 
     return result;
+  }
+
+  async markConversationAsRead(params: {
+    conversationId: string;
+    requesterId: string;
+    isAdmin: boolean;
+  }) {
+    const conv = await this.repo.findConversationById(params.conversationId);
+    if (!conv) {
+      throw AppError.NotFound('Không tìm thấy cuộc trò chuyện', 'CONVERSATION_NOT_FOUND');
+    }
+    const ownerId = String((conv.user as any)?._id || conv.user);
+    if (!params.isAdmin && ownerId !== params.requesterId) {
+      throw AppError.Forbidden(
+        'Bạn không có quyền truy cập cuộc trò chuyện này',
+        'FORBIDDEN'
+      );
+    }
+    const readerRole = params.isAdmin ? 'ADMIN' : 'USER';
+    await this.repo.markMessagesRead(params.conversationId, readerRole);
+    emitMessagesRead(params.conversationId, readerRole, ownerId);
+    return { conversationId: params.conversationId, readerRole };
   }
 
   // ── Shared: Send Message (User or Admin) ──
@@ -493,7 +515,10 @@ export class SupportService {
     page?: number;
     limit?: number;
   }) {
-    return this.repo.listAdminConversations(query);
+    return this.repo.listAdminConversations({
+      ...query,
+      type: query.type || 'LIVE_CHAT',
+    });
   }
 
   async getAdminConversationDetail(conversationId: string) {

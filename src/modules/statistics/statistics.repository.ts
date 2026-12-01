@@ -180,25 +180,14 @@ export class StatisticsRepository {
    */
   async getAdminRoleIds(): Promise<Types.ObjectId[]> {
     const adminRoles = await RoleModel.find({
+      deleted: false,
       $or: [
         { slug: { $in: ['admin', 'super-admin'] } },
         { name: { $regex: /admin|quản trị/i } },
       ],
     }).select('_id');
 
-    const ids = adminRoles.map((r) => r._id as Types.ObjectId);
-    // Thêm các ID Admin cứng phòng khi chưa query được
-    const knownIds = [
-      new Types.ObjectId('6a900c3ed5d60a2770802dc4'),
-      new Types.ObjectId('6b02fc544094979f51385e08'),
-    ];
-    knownIds.forEach((id) => {
-      if (!ids.some((item) => item.equals(id))) {
-        ids.push(id);
-      }
-    });
-
-    return ids;
+    return adminRoles.map((r) => r._id as Types.ObjectId);
   }
 
   /**

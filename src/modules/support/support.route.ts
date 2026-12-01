@@ -62,6 +62,11 @@ supportRouter.post(
   validate(sendMessageSchema),
   supportController.sendConversationMessage
 );
+supportRouter.patch(
+  '/conversations/:id/read',
+  verifyToken,
+  supportController.markConversationRead
+);
 
 // ── Admin Support Routes (/api/v1/admin/support) ──
 const adminSupportRouter = Router();

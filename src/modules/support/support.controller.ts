@@ -136,6 +136,17 @@ export class SupportController {
     return ApiResponse.created(res, message, 'Message sent');
   });
 
+  markConversationRead = asyncHandler(async (req: Request, res: Response) => {
+    const identity = extractOrderIdentity(req, res);
+    const requesterId = String((req as any).user._id);
+    const result = await this.service.markConversationAsRead({
+      conversationId: String(req.params.id),
+      requesterId,
+      isAdmin: identity.isAdmin,
+    });
+    return ApiResponse.success(res, result, 'Conversation marked as read');
+  });
+
   // ── Admin Support ──
   getAdminDashboard = asyncHandler(async (req: Request, res: Response) => {
     const days = req.query.days ? Number(req.query.days) : 14;
@@ -148,7 +159,7 @@ export class SupportController {
     const result = await this.service.getAdminConversations({
       search,
       status,
-      type,
+      type: type || 'LIVE_CHAT',
       dateFilter,
       sortOrder,
       page: page ? Number(page) : 1,

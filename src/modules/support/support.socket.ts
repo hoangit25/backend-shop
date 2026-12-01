@@ -2,26 +2,40 @@ import { Server as HttpServer } from 'http';
 import { Server, Socket } from 'socket.io';
 import * as jwtConfig from '../../config/jwt.config';
 import UserModel from '../user/user.model';
-import { KNOWN_ADMIN_ROLE_IDS } from '../order/order.controller';
 import SupportConversationModel from './models/support-conversation.model';
 
 let io: Server | null = null;
+const onlineUserSockets = new Map<string, Set<string>>();
+const onlineAdminSockets = new Set<string>();
+
+export function isUserOnline(userId: string): boolean {
+  return (onlineUserSockets.get(userId)?.size ?? 0) > 0;
+}
+
+export function isAnyAdminOnline(): boolean {
+  return onlineAdminSockets.size > 0;
+}
 
 function checkIsAdminUser(user: any): boolean {
   if (!user || !Array.isArray(user.roles)) return false;
   return user.roles.some((r: any) => {
     if (!r) return false;
-    const id = (typeof r === 'string' ? r : r._id || '').toString();
-    const slug = (typeof r === 'string' ? r : r.slug || r.name || '')
-      .toString()
-      .toLowerCase()
-      .trim();
+    if (typeof r === 'string') {
+      const lower = r.toLowerCase().trim();
+      return (
+        lower === 'admin' ||
+        lower === 'super-admin' ||
+        lower === 'super admin' ||
+        lower === 'quản trị viên'
+      );
+    }
+    const slug = (r.slug || '').toString().toLowerCase().trim();
+    const name = (r.name || '').toString().toLowerCase().trim();
     return (
-      KNOWN_ADMIN_ROLE_IDS.includes(id) ||
       slug === 'admin' ||
       slug === 'super-admin' ||
-      slug === 'super admin' ||
-      slug === 'quản trị viên'
+      name.includes('admin') ||
+      name.includes('quản trị')
     );
   });
 }
@@ -81,7 +95,45 @@ export function initSupportSocket(httpServer: HttpServer): Server {
     socket.join(`user:${userId}`);
     if (isAdmin) {
       socket.join('admin:inbox');
+      onlineAdminSockets.add(socket.id);
+      io?.emit('admin_presence', { isOnline: true });
+      socket.emit('online_users', {
+        userIds: Array.from(onlineUserSockets.keys()),
+      });
+    } else {
+      const sockets = onlineUserSockets.get(userId) || new Set<string>();
+      const wasOffline = sockets.size === 0;
+      sockets.add(socket.id);
+      onlineUserSockets.set(userId, sockets);
+      if (wasOffline) {
+        io?.to('admin:inbox').emit('presence_update', {
+          userId,
+          isOnline: true,
+        });
+      }
+      socket.emit('admin_presence', { isOnline: onlineAdminSockets.size > 0 });
     }
+
+    socket.on('disconnect', () => {
+      if (isAdmin) {
+        onlineAdminSockets.delete(socket.id);
+        if (onlineAdminSockets.size === 0) {
+          io?.emit('admin_presence', { isOnline: false });
+        }
+      } else {
+        const sockets = onlineUserSockets.get(userId);
+        if (sockets) {
+          sockets.delete(socket.id);
+          if (sockets.size === 0) {
+            onlineUserSockets.delete(userId);
+            io?.to('admin:inbox').emit('presence_update', {
+              userId,
+              isOnline: false,
+            });
+          }
+        }
+      }
+    });
 
     socket.on('join_conversation', async (conversationId: string) => {
       try {
