@@ -5,35 +5,32 @@ import { AppError } from '../../common/appError';
 import { OrderService, orderService, OrderIdentity } from './order.service';
 import { OrderStatus, PaymentStatus } from './order.model';
 
-// Các Role ID của Admin và Super Admin trong DB MongoDB
-export const KNOWN_ADMIN_ROLE_IDS = [
-  '6a900c3ed5d60a2770802dc4', // Super Admin
-  '6b02fc544094979f51385e08', // Admin
-];
-
 /**
- * Hàm trích xuất thông tin người dùng / vai trò Admin
+ * Hàm trích xuất thông tin người dùng / vai trò Admin từ dữ liệu roles đã populate
  */
 export function extractOrderIdentity(req: Request, res?: Response): OrderIdentity {
   const user = (req as any).user;
   if (user && user._id) {
-    const roles = (user.roles || []).map((r: any) => {
-      if (!r) return '';
-      if (typeof r === 'string') return r.toLowerCase().trim();
-      return (r.slug || r.name || r._id || '').toString().toLowerCase().trim();
+    const isAdmin = (user.roles || []).some((r: any) => {
+      if (!r) return false;
+      if (typeof r === 'string') {
+        const lower = r.toLowerCase().trim();
+        return (
+          lower === 'admin' ||
+          lower === 'super-admin' ||
+          lower === 'quản trị viên' ||
+          lower === 'super admin'
+        );
+      }
+      const slug = (r.slug || '').toString().toLowerCase().trim();
+      const name = (r.name || '').toString().toLowerCase().trim();
+      return (
+        slug === 'admin' ||
+        slug === 'super-admin' ||
+        name.includes('admin') ||
+        name.includes('quản trị')
+      );
     });
-
-    const hasAdminId = (user.roles || []).some((r: any) => {
-      const id = (typeof r === 'string' ? r : r._id || '').toString();
-      return KNOWN_ADMIN_ROLE_IDS.includes(id);
-    });
-
-    const isAdmin =
-      roles.includes('admin') ||
-      roles.includes('super-admin') ||
-      roles.includes('quản trị viên') ||
-      roles.includes('super admin') ||
-      hasAdminId;
 
     return {
       userId: user._id,
