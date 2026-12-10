@@ -8,6 +8,7 @@ import PaymentModel, {
 import { IPaymentProvider } from './providers/payment-provider.interface';
 import { codProvider } from './providers/cod.provider';
 import { vnpayProvider } from './providers/vnpay.provider';
+import { orderService } from '../order/order.service';
 
 export interface CreatePaymentDto {
   orderId: string;
@@ -212,6 +213,11 @@ export class PaymentService {
         order.bankCode = verifyResult.bankCode || order.bankCode;
         order.paidAt = verifyResult.paymentTime || new Date();
 
+        // Nếu đơn từng bị hoàn kho do thanh toán thất bại trước đó -> trừ lại tồn kho
+        await orderService.reserveStockForOrder(order, {
+          changedBy: 'PAYMENT_RETURN_URL',
+        });
+
         if (order.orderStatus === 'PENDING') {
           order.orderStatus = 'CONFIRMED';
           order.statusHistory.push({
@@ -233,7 +239,11 @@ export class PaymentService {
       }
 
       if (order.paymentStatus !== 'PAID') {
-        order.paymentStatus = 'FAILED';
+        // Thanh toán KHÔNG thành công: hoàn lại số lượng hàng đã trừ kho + tự động huỷ đơn
+        await orderService.handleFailedPayment(order, {
+          changedBy: 'PAYMENT_RETURN_URL',
+          note: verifyResult.message,
+        });
         await order.save();
       }
     }
@@ -344,6 +354,14 @@ export class PaymentService {
           : { resultCode: 0, message: 'Order already confirmed' };
       }
 
+      // Nếu đơn từng bị hoàn kho do thanh toán thất bại trước đó -> trừ lại tồn kho
+      if (updatedOrder.stockRestored) {
+        await orderService.reserveStockForOrder(updatedOrder, {
+          changedBy: 'VNPAY_IPN_WEBHOOK',
+        });
+        await updatedOrder.save();
+      }
+
       // [TIÊU CHÍ 5]: Cập nhật đầy đủ thông tin giao dịch đối soát
       if (payment) {
         payment.status = 'SUCCESS';
@@ -372,6 +390,14 @@ export class PaymentService {
         payment.ipnCallCount = (payment.ipnCallCount || 0) + 1;
         await payment.save();
       }
+
+      // Thanh toán KHÔNG thành công: hoàn lại số lượng hàng đã trừ kho + tự động huỷ đơn
+      // (idempotent: đơn đã huỷ/hoàn kho trước đó sẽ bỏ qua)
+      await orderService.handleFailedPayment(order, {
+        changedBy: 'VNPAY_IPN_WEBHOOK',
+        note: verifyResult.message,
+      });
+      await order.save();
 
       // Khi giao dịch không thành công nhưng IPN hợp lệ, VNPay yêu cầu trả về RspCode 00 để không retry nữa
       return providerName === 'VNPAY'
