@@ -77,6 +77,10 @@ export interface IOrder extends Document {
   trackingNumber?: string;
   transactionNo?: string;
   bankCode?: string;
+  /** Đã hoàn lại tồn kho cho đơn hàng này chưa (chống hoàn kho lặp) */
+  stockRestored?: boolean;
+  /** Thời điểm hoàn lại tồn kho */
+  stockRestoredAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -362,6 +366,14 @@ const orderSchema = new Schema<IOrder>(
       type: String,
       default: '',
       trim: true,
+    },
+    stockRestored: {
+      type: Boolean,
+      default: false,
+    },
+    stockRestoredAt: {
+      type: Date,
+      default: null,
     },
   },
   {

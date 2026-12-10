@@ -5,6 +5,8 @@ import PaymentModel from './payment.model';
 import OrderModel from '../order/order.model';
 import { vnpayProvider } from './providers/vnpay.provider';
 import { codProvider } from './providers/cod.provider';
+import { inventoryService } from '../inventory/inventory.service';
+import ProductModel from '../product/models/product.model';
 
 describe('PaymentService', () => {
   beforeEach(() => {
@@ -122,6 +124,97 @@ describe('PaymentService', () => {
       expect(mockOrder.paymentStatus).toBe('PAID');
       expect(mockOrder.orderStatus).toBe('CONFIRMED');
       expect(mockPayment.status).toBe('SUCCESS');
+    });
+
+    it('should restock inventory and cancel order when VNPay payment fails', async () => {
+      const orderCode = 'ORD-TEST-777';
+      const productId = new Types.ObjectId();
+      const mockOrder = {
+        _id: new Types.ObjectId(),
+        orderCode,
+        pricing: { totalAmount: 200000 },
+        orderStatus: 'PENDING',
+        paymentStatus: 'PENDING',
+        stockRestored: false,
+        items: [{ productId, variantId: null, quantity: 2 }],
+        statusHistory: [],
+        save: vi.fn().mockResolvedValue(true),
+      };
+
+      const mockPayment = {
+        _id: new Types.ObjectId(),
+        status: 'PENDING',
+        save: vi.fn().mockResolvedValue(true),
+      };
+
+      vi.spyOn(vnpayProvider, 'verifyReturnUrl').mockResolvedValue({
+        isSuccess: false,
+        isSignatureValid: true,
+        orderCode,
+        amount: 200000,
+        message: 'Giao dịch không thành công',
+        rawResponse: {},
+      } as any);
+
+      vi.spyOn(OrderModel, 'findOne').mockResolvedValue(mockOrder as any);
+      vi.spyOn(PaymentModel, 'findOne').mockReturnValue({
+        sort: vi.fn().mockResolvedValue(mockPayment),
+      } as any);
+
+      const adjustStockSpy = vi
+        .spyOn(inventoryService, 'adjustStock')
+        .mockResolvedValue({} as any);
+      vi.spyOn(ProductModel, 'findByIdAndUpdate').mockResolvedValue({} as any);
+
+      const result = await paymentService.handleReturn('VNPAY', { vnp_TxnRef: orderCode });
+
+      expect(result.isSuccess).toBe(false);
+      expect(mockOrder.paymentStatus).toBe('FAILED');
+      expect(mockOrder.orderStatus).toBe('CANCELLED');
+      expect(mockOrder.stockRestored).toBe(true);
+      expect(adjustStockSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'IMPORT', quantity: 2 })
+      );
+      expect(mockPayment.status).toBe('FAILED');
+    });
+
+    it('should not restock twice when a failed payment is retried', async () => {
+      const orderCode = 'ORD-TEST-778';
+      const productId = new Types.ObjectId();
+      const mockOrder = {
+        _id: new Types.ObjectId(),
+        orderCode,
+        pricing: { totalAmount: 100000 },
+        orderStatus: 'CANCELLED',
+        paymentStatus: 'FAILED',
+        stockRestored: true,
+        items: [{ productId, variantId: null, quantity: 1 }],
+        statusHistory: [],
+        save: vi.fn().mockResolvedValue(true),
+      };
+
+      vi.spyOn(vnpayProvider, 'verifyReturnUrl').mockResolvedValue({
+        isSuccess: false,
+        isSignatureValid: true,
+        orderCode,
+        amount: 100000,
+        message: 'Giao dịch không thành công',
+        rawResponse: {},
+      } as any);
+
+      vi.spyOn(OrderModel, 'findOne').mockResolvedValue(mockOrder as any);
+      vi.spyOn(PaymentModel, 'findOne').mockReturnValue({
+        sort: vi.fn().mockResolvedValue(null),
+      } as any);
+
+      const adjustStockSpy = vi
+        .spyOn(inventoryService, 'adjustStock')
+        .mockResolvedValue({} as any);
+
+      await paymentService.handleReturn('VNPAY', { vnp_TxnRef: orderCode });
+
+      expect(adjustStockSpy).not.toHaveBeenCalled();
+      expect(mockOrder.orderStatus).toBe('CANCELLED');
     });
   });
 });

@@ -36,6 +36,19 @@ export interface OrderIdentity {
   isAdmin?: boolean;
 }
 
+export interface ReleaseStockOptions {
+  changedBy?: string | Types.ObjectId;
+  reason?: string;
+  type?: 'IMPORT' | 'RETURN';
+}
+
+/**
+ * Cấu hình hành vi khi thanh toán trực tuyến không thành công (VNPay thất bại / huỷ giao dịch):
+ * - true  (mặc định): hoàn tồn kho + tự động huỷ đơn hàng (CANCELLED).
+ * - false: hoàn tồn kho nhưng giữ nguyên trạng thái đơn (khách có thể thanh toán lại).
+ */
+export const AUTO_CANCEL_ON_PAYMENT_FAILURE = true;
+
 export interface GetOrdersQuery {
   userId?: string;
   guestId?: string;
@@ -65,6 +78,223 @@ const VALID_STATUS_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
 
 export class OrderService {
   constructor(private repository: OrderRepository = orderRepository) {}
+
+  /**
+   * Chỉ lấy giá trị ObjectId hợp lệ (tránh lỗi khi changedBy là 'ADMIN', 'CUSTOMER', 'SYSTEM'...)
+   */
+  private toValidUserId(
+    value?: string | Types.ObjectId | null
+  ): string | undefined {
+    if (!value) return undefined;
+    const raw = value.toString();
+    return Types.ObjectId.isValid(raw) ? raw : undefined;
+  }
+
+  /**
+   * Trừ tồn kho (xuất kho để bán) cho danh sách item của đơn hàng.
+   * Các item đã trừ kho thành công được đẩy vào mảng `deducted` (truyền vào từ nơi gọi)
+   * để có thể rollback kể cả khi một item phía sau bị lỗi giữa chừng.
+   */
+  private async deductStockForItems(
+    items: IOrderItem[],
+    context: { orderCode: string; reason?: string; userId?: string | Types.ObjectId | null },
+    deducted: IOrderItem[] = []
+  ): Promise<IOrderItem[]> {
+    for (const item of items) {
+      // Ném lỗi nếu tồn kho không đủ (được xử lý rollback ở nơi gọi)
+      await inventoryService.adjustStock({
+        productId: item.productId.toString(),
+        variantId: item.variantId ? item.variantId.toString() : undefined,
+        type: 'EXPORT',
+        quantity: -item.quantity,
+        reason: context.reason || `Order placed: ${context.orderCode}`,
+        referenceId: context.orderCode,
+        userId: this.toValidUserId(context.userId),
+      });
+
+      deducted.push(item);
+
+      // Tăng lượt đã bán
+      await ProductModel.findByIdAndUpdate(item.productId, {
+        $inc: { sold: item.quantity },
+      });
+    }
+
+    return deducted;
+  }
+
+  /**
+   * Hoàn lại tồn kho cho các item đã trừ kho (dùng khi tạo đơn hàng thất bại giữa chừng)
+   */
+  private async rollbackDeductedStock(
+    items: IOrderItem[],
+    context: { orderCode: string; reason?: string; userId?: string | Types.ObjectId | null }
+  ): Promise<void> {
+    for (const item of items) {
+      try {
+        await inventoryService.adjustStock({
+          productId: item.productId.toString(),
+          variantId: item.variantId ? item.variantId.toString() : undefined,
+          type: 'IMPORT',
+          quantity: item.quantity,
+          reason: context.reason || `Rollback order: ${context.orderCode}`,
+          referenceId: context.orderCode,
+          userId: this.toValidUserId(context.userId),
+        });
+
+        await ProductModel.findByIdAndUpdate(item.productId, {
+          $inc: { sold: -item.quantity },
+        });
+      } catch (error) {
+        console.error(
+          `[STOCK ROLLBACK FAILED] Order ${context.orderCode} - product ${item.productId}:`,
+          error
+        );
+      }
+    }
+  }
+
+  /**
+   * Hoàn lại tồn kho cho toàn bộ sản phẩm trong đơn hàng.
+   *
+   * Đảm bảo tính IDEMPOTENT nhờ cờ `order.stockRestored`: mỗi đơn hàng chỉ được
+   * hoàn kho đúng 1 lần, kể cả khi:
+   *  - VNPay gọi Return URL và IPN webhook nhiều lần,
+   *  - đơn vừa thanh toán thất bại vừa bị huỷ,
+   *  - Admin cập nhật trạng thái trùng lặp.
+   *
+   * @returns true nếu lần gọi này thực sự hoàn kho, false nếu đã hoàn trước đó.
+   */
+  async restoreStockForOrder(
+    order: IOrder,
+    options: ReleaseStockOptions = {}
+  ): Promise<boolean> {
+    if (!order) return false;
+    if (order.stockRestored) return false;
+    if (!order.items || order.items.length === 0) return false;
+
+    const reason = options.reason || `Order ${order.orderCode}: restock items`;
+    const changedBy = this.toValidUserId(options.changedBy);
+
+    for (const item of order.items) {
+      try {
+        await inventoryService.adjustStock({
+          productId: item.productId.toString(),
+          variantId: item.variantId ? item.variantId.toString() : undefined,
+          type: options.type || 'IMPORT',
+          quantity: item.quantity,
+          reason,
+          referenceId: order.orderCode,
+          userId: changedBy,
+        });
+
+        // Giảm lại lượt đã bán tương ứng
+        await ProductModel.findByIdAndUpdate(item.productId, {
+          $inc: { sold: -item.quantity },
+        });
+      } catch (error) {
+        console.error(
+          `[ORDER STOCK RESTORE FAILED] Order ${order.orderCode} - product ${item.productId}:`,
+          error
+        );
+      }
+    }
+
+    order.stockRestored = true;
+    order.stockRestoredAt = new Date();
+    return true;
+  }
+
+  /**
+   * Trừ lại tồn kho cho đơn hàng đã từng bị hoàn kho
+   * (trường hợp thanh toán thất bại -> hoàn kho, sau đó khách thanh toán lại thành công).
+   */
+  async reserveStockForOrder(
+    order: IOrder,
+    options: { changedBy?: string | Types.ObjectId } = {}
+  ): Promise<boolean> {
+    if (!order || !order.stockRestored) return false;
+
+    try {
+      await this.deductStockForItems(order.items, {
+        orderCode: order.orderCode,
+        reason: `Order ${order.orderCode}: reserve again after successful payment`,
+        userId: options.changedBy,
+      });
+
+      order.stockRestored = false;
+      order.stockRestoredAt = null;
+      return true;
+    } catch (error) {
+      console.error(
+        `[ORDER STOCK RE-RESERVE FAILED] Order ${order.orderCode}:`,
+        error
+      );
+      return false;
+    }
+  }
+
+  /**
+   * Xử lý đơn hàng khi thanh toán trực tuyến KHÔNG THÀNH CÔNG:
+   *  1. Hoàn lại toàn bộ số lượng hàng đã trừ kho (idempotent),
+   *  2. Tự động huỷ đơn nếu đơn còn ở trạng thái PENDING/CONFIRMED,
+   *  3. Ghi lại lịch sử trạng thái để Admin đối soát.
+   *
+   * Lưu ý: hàm chỉ thay đổi document trong bộ nhớ, nơi gọi chịu trách nhiệm `save()`.
+   */
+  async handleFailedPayment(
+    order: IOrder,
+    options: { changedBy?: string | Types.ObjectId; note?: string } = {}
+  ): Promise<boolean> {
+    if (!order) return false;
+
+    // Đơn đã thanh toán thành công trước đó -> không được hoàn kho, không ghi đè trạng thái
+    if (order.paymentStatus === 'PAID') return false;
+
+    const note = options.note || 'Thanh toán không thành công';
+    const changedBy = options.changedBy ? options.changedBy.toString() : 'SYSTEM';
+
+    order.statusHistory = order.statusHistory || [];
+    order.paymentStatus = 'FAILED';
+
+    // Đơn đã huỷ / hoàn trả trước đó -> tồn kho đã được hoàn, tránh hoàn lặp
+    const alreadyReleased =
+      order.orderStatus === 'CANCELLED' || order.orderStatus === 'RETURNED';
+
+    const restored = alreadyReleased
+      ? false
+      : await this.restoreStockForOrder(order, {
+          changedBy: options.changedBy,
+          reason: `Order ${order.orderCode}: thanh toán không thành công - hoàn tồn kho`,
+        });
+
+    order.statusHistory.push({
+      status: order.orderStatus,
+      changedAt: new Date(),
+      changedBy,
+      note: restored
+        ? `Thanh toán không thành công (${note}). Đã hoàn lại số lượng hàng vào kho.`
+        : `Thanh toán không thành công (${note}).`,
+    });
+
+    // Tự động huỷ đơn hàng nếu cấu hình cho phép và đơn còn có thể huỷ
+    if (
+      AUTO_CANCEL_ON_PAYMENT_FAILURE &&
+      ['PENDING', 'CONFIRMED'].includes(order.orderStatus)
+    ) {
+      order.orderStatus = 'CANCELLED';
+      order.cancelledAt = new Date();
+      order.cancelReason = note;
+      order.statusHistory.push({
+        status: 'CANCELLED',
+        changedAt: new Date(),
+        changedBy,
+        note: 'Đơn hàng tự động huỷ do thanh toán không thành công',
+      });
+    }
+
+    return restored;
+  }
 
   /**
    * Sinh mã đơn hàng ngẫu nhiên, dễ đọc và duy nhất
@@ -203,61 +433,74 @@ export class OrderService {
 
     const orderCode = this.generateOrderCode();
 
-    // 4. Trừ tồn kho thông qua inventoryService và tăng lượt đã bán (sold)
-    for (const item of validatedItems) {
-      await inventoryService.adjustStock({
-        productId: item.productId.toString(),
-        variantId: item.variantId ? item.variantId.toString() : undefined,
-        type: 'EXPORT',
-        quantity: -item.quantity,
-        reason: `Order placed: ${orderCode}`,
-        referenceId: orderCode,
-        userId: identity.userId ? identity.userId.toString() : undefined,
-      });
+    // 4 + 5. Trừ tồn kho và khởi tạo đơn hàng (có rollback nếu lỗi giữa chừng)
+    const deductedItems: IOrderItem[] = [];
 
-      // Tăng số lượng đã bán
-      await ProductModel.findByIdAndUpdate(item.productId, {
-        $inc: { sold: item.quantity },
-      });
-    }
-
-    // 5. Nếu đặt từ giỏ hàng, loại bỏ các sản phẩm đã mua khỏi giỏ hàng
-    if (cartToUpdate) {
-      cartToUpdate.items = cartToUpdate.items.filter((item: any) => item.selected === false);
-      recalculateCartPricing(cartToUpdate);
-      await cartToUpdate.save();
-    }
-
-    // 6. Khởi tạo đơn hàng trong cơ sở dữ liệu qua repository
-    const newOrder = await this.repository.create({
-      orderCode,
-      userId: identity.userId ? new Types.ObjectId(identity.userId.toString()) : null,
-      guestId: identity.userId ? null : identity.guestId?.trim() || null,
-      items: validatedItems,
-      shippingAddress: {
-        ...shippingAddress,
-        note: note || shippingAddress.note || '',
-      },
-      pricing: {
-        subtotal,
-        shippingFee,
-        discountAmount,
-        totalAmount,
-      },
-      paymentMethod,
-      paymentStatus: 'PENDING',
-      orderStatus: 'PENDING',
-      statusHistory: [
+    try {
+      // 4. Trừ tồn kho thông qua inventoryService và tăng lượt đã bán (sold)
+      await this.deductStockForItems(
+        validatedItems,
         {
-          status: 'PENDING',
-          changedAt: new Date(),
-          changedBy: identity.userId ? new Types.ObjectId(identity.userId.toString()) : 'CUSTOMER',
-          note: 'Order successfully created',
+          orderCode,
+          reason: `Order placed: ${orderCode}`,
+          userId: identity.userId,
         },
-      ],
-    });
+        deductedItems
+      );
 
-    return newOrder;
+      // 5. Khởi tạo đơn hàng trong cơ sở dữ liệu qua repository
+      const newOrder = await this.repository.create({
+        orderCode,
+        userId: identity.userId ? new Types.ObjectId(identity.userId.toString()) : null,
+        guestId: identity.userId ? null : identity.guestId?.trim() || null,
+        items: validatedItems,
+        shippingAddress: {
+          ...shippingAddress,
+          note: note || shippingAddress.note || '',
+        },
+        pricing: {
+          subtotal,
+          shippingFee,
+          discountAmount,
+          totalAmount,
+        },
+        paymentMethod,
+        paymentStatus: 'PENDING',
+        orderStatus: 'PENDING',
+        stockRestored: false,
+        statusHistory: [
+          {
+            status: 'PENDING',
+            changedAt: new Date(),
+            changedBy: identity.userId ? new Types.ObjectId(identity.userId.toString()) : 'CUSTOMER',
+            note: 'Order successfully created',
+          },
+        ],
+      });
+
+      // 6. Đơn hàng đã tạo thành công -> loại bỏ các sản phẩm đã mua khỏi giỏ hàng
+      if (cartToUpdate) {
+        try {
+          cartToUpdate.items = cartToUpdate.items.filter((item: any) => item.selected === false);
+          recalculateCartPricing(cartToUpdate);
+          await cartToUpdate.save();
+        } catch (error) {
+          console.error(`[CART CLEANUP FAILED] Order ${orderCode}:`, error);
+        }
+      }
+
+      return newOrder;
+    } catch (error) {
+      // Hoàn lại số lượng hàng đã trừ kho để tránh thất thoát tồn kho
+      if (deductedItems.length > 0) {
+        await this.rollbackDeductedStock(deductedItems, {
+          orderCode,
+          reason: `Order creation failed: ${orderCode}`,
+          userId: identity.userId,
+        });
+      }
+      throw error;
+    }
   }
 
   /**
@@ -290,23 +533,13 @@ export class OrderService {
     }
 
     // Nếu đơn hàng bị HUỶ (CANCELLED) hoặc HOÀN TRẢ (RETURNED): Hoàn trả lại tồn kho
+    // (chỉ hoàn đúng 1 lần cho mỗi đơn hàng nhờ cờ stockRestored)
     if (newStatus === 'CANCELLED' || newStatus === 'RETURNED') {
-      for (const item of order.items) {
-        await inventoryService.adjustStock({
-          productId: item.productId.toString(),
-          variantId: item.variantId ? item.variantId.toString() : undefined,
-          type: 'IMPORT',
-          quantity: item.quantity,
-          reason: `Order ${order.orderCode} ${newStatus}: restock items`,
-          referenceId: order.orderCode,
-          userId: changedBy ? changedBy.toString() : undefined,
-        });
-
-        // Giảm lại lượt đã bán
-        await ProductModel.findByIdAndUpdate(item.productId, {
-          $inc: { sold: -item.quantity },
-        });
-      }
+      await this.restoreStockForOrder(order, {
+        changedBy,
+        reason: `Order ${order.orderCode} ${newStatus}: restock items`,
+        type: newStatus === 'RETURNED' ? 'RETURN' : 'IMPORT',
+      });
 
       if (newStatus === 'CANCELLED') {
         order.cancelledAt = new Date();
@@ -574,6 +807,34 @@ export class OrderService {
     }
 
     const oldStatus = order.paymentStatus;
+    order.statusHistory = order.statusHistory || [];
+
+    // Thanh toán KHÔNG THÀNH CÔNG: hoàn lại số lượng hàng đã trừ kho + tự động huỷ đơn
+    if (newPaymentStatus === 'FAILED') {
+      if (oldStatus === 'PAID') {
+        throw AppError.BadRequest(
+          'Đơn hàng đã thanh toán thành công, không thể chuyển sang thất bại. Vui lòng dùng trạng thái REFUNDED.',
+          'INVALID_PAYMENT_TRANSITION'
+        );
+      }
+
+      const restored = await this.handleFailedPayment(order, { changedBy, note });
+
+      // handleFailedPayment đã ghi lịch sử trạng thái chi tiết khi thực sự hoàn kho
+      if (!restored) {
+        // Đơn đã huỷ/hoàn trả hoặc đã hoàn kho trước đó -> chỉ ghi log
+        order.statusHistory.push({
+          status: order.orderStatus,
+          changedAt: new Date(),
+          changedBy: changedBy ? changedBy.toString() : 'ADMIN',
+          note: note || `Đổi trạng thái thanh toán từ ${oldStatus} sang ${newPaymentStatus}`,
+        });
+      }
+
+      await order.save();
+      return order;
+    }
+
     order.paymentStatus = newPaymentStatus;
 
     if (newPaymentStatus === 'PAID' && !order.paidAt) {
@@ -600,6 +861,17 @@ export class OrderService {
     const order = await this.repository.findById(orderId);
     if (!order) {
       throw AppError.NotFound('Order not found', 'ORDER_NOT_FOUND');
+    }
+
+    // Tránh thất thoát tồn kho: hoàn lại hàng nếu đơn chưa được hoàn kho
+    // (chỉ áp dụng cho đơn chưa giao, không áp dụng SHIPPING/DELIVERED)
+    if (
+      !order.stockRestored &&
+      ['PENDING', 'CONFIRMED', 'PROCESSING'].includes(order.orderStatus)
+    ) {
+      await this.restoreStockForOrder(order, {
+        reason: `Order ${order.orderCode} deleted by admin: restock items`,
+      });
     }
 
     await this.repository.deleteById(orderId);
