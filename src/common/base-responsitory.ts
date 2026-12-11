@@ -49,12 +49,16 @@ export class BaseRepository<T> {
     );
     const skip = (page - 1) * limit;
     const sortBy = query.sortBy || PAGINATION_DEFAULTS.SORT_BY;
-    const sortOrder = query.sortOrder === 'asc' ? 1 : -1;
+    const sortOrder: 1 | -1 = query.sortOrder === 'asc' ? 1 : -1;
+    const sortOption: Record<string, 1 | -1> =
+      sortBy === '_id'
+        ? { _id: sortOrder }
+        : { [sortBy]: sortOrder, _id: sortOrder };
 
     const [items, totalItems] = await Promise.all([
       this.model
         .find(filter)
-        .sort({ [sortBy]: sortOrder })
+        .sort(sortOption)
         .skip(skip)
         .limit(limit),
       this.model.countDocuments(filter),
