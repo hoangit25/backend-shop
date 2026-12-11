@@ -104,7 +104,8 @@ export class ProductController {
     const uploadPromises = files.map((file) =>
       uploadToCloudinary(file.buffer, CLOUDINARY_FOLDERS.PRODUCTS)
     );
-    const urls = await Promise.all(uploadPromises);
+    const results = await Promise.all(uploadPromises);
+    const urls = results.map((item) => item.url);
 
     return ApiResponse.success(res, { urls }, 'Images uploaded successfully');
   });
